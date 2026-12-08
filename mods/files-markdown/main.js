@@ -5,13 +5,6 @@ import { Buffer } from "buffer";
 import { v_flex, h_flex, Editor, EditorState, TextView } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, openOverlay, notify, appHome } from "herdr";
 
-function location() {
-  const space = spaces().find(s => s.active), f = focused();
-  const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
-  const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
-  return { cwd: pane?.cwd || f?.cwd || space?.folder, on, space: space?.id };
-}
-const key = () => JSON.stringify(location());
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
 // Markdown files render formatted in the preview instead of as source.
 const MARKDOWN = /\.(md|mdx|markdown)$/i;
@@ -59,6 +52,9 @@ async function directory(path, on) {
 export default class Files extends View {
   init(_props, cx) {
     this.saved = new Map();
+    this.lastPaneByTab = new Map();
+    this.lastCwdByTab = new Map();
+    this.lastCwdBySpace = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);
     // Image copies exist only for the preview: start each run with an empty cache.
@@ -92,8 +88,49 @@ export default class Files extends View {
     });
   }
 
+  location() {
+    const space = spaces().find(s => s.active), f = focused();
+    const allPanes = panes();
+    const pane = f?.pane ? allPanes.find(p => p.pane === f.pane) : null;
+    const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
+    const spaceId = space?.id;
+    const tabId = f?.tab ?? null;
+
+    const liveCwd = pane?.cwd || f?.cwd;
+    if (liveCwd) {
+      if (tabId && pane?.pane) this.lastPaneByTab.set(tabId, pane.pane);
+      if (tabId) this.lastCwdByTab.set(tabId, liveCwd);
+      if (spaceId) this.lastCwdBySpace.set(spaceId, liveCwd);
+      return { cwd: liveCwd, on, space: spaceId };
+    }
+
+    // A mod pane (e.g. jing-show, markdown-browser) has no terminal/cwd of its own:
+    // keep the active tab/space's terminal folder instead of jumping to space.folder.
+    if (pane && !pane.terminal) {
+      const lastPaneId = tabId ? this.lastPaneByTab.get(tabId) : null;
+      const lastPane = lastPaneId ? allPanes.find(p => p.pane === lastPaneId && p.tab === tabId && p.cwd) : null;
+      const tabTerminal = lastPane ?? (tabId ? allPanes.find(p => p.tab === tabId && p.terminal && p.cwd) : null);
+      const tabIds = space ? new Set((space.tabs ?? []).map(t => t.id)) : null;
+      const spaceTerminal = tabIds ? allPanes.find(p => tabIds.has(p.tab) && p.terminal && p.cwd) : null;
+      const cwd =
+        tabTerminal?.cwd
+        || (tabId ? this.lastCwdByTab.get(tabId) : null)
+        || (spaceId && this.context?.space === spaceId ? this.context.cwd : null)
+        || (spaceId ? this.lastCwdBySpace.get(spaceId) : null)
+        || spaceTerminal?.cwd
+        || space?.folder;
+      return { cwd, on, space: spaceId };
+    }
+
+    return { cwd: space?.folder, on, space: spaceId };
+  }
+
+  key() {
+    return JSON.stringify(this.location());
+  }
+
   current(context) {
-    return this.context === context && key() === context.key;
+    return this.context === context && this.key() === context.key;
   }
 
   async loadFolder(path, context) {
@@ -106,11 +143,11 @@ export default class Files extends View {
   }
 
   refresh(cx) {
-    const { cwd, on } = location(), next = key();
+    const loc = this.location(), { cwd, on, space } = loc, next = JSON.stringify(loc);
     if (next !== this.context?.key) {
       if (this.context) this.saved.set(this.context.key, { folders: this.folders, file: this.file });
       const saved = this.saved.get(next);
-      this.context = { key: next, cwd, on }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
+      this.context = { key: next, cwd, on, space }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
       this.pending = new Set(); this.marks = {}; this.show(null); this.watched = null; this.error = null; this.limited = false;
       this.loading = false;
       if (saved?.file) this.show(saved.file, cx);
@@ -274,7 +311,7 @@ export default class Files extends View {
   }
 
   render(cx) {
-    if (key() !== this.context?.key) this.refresh(cx);
+    if (this.key() !== this.context?.key) this.refresh(cx);
     const t = theme();
     return v_flex().id("files").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)

@@ -41,6 +41,10 @@ header shows the open file's name in 12 px `dim` while a preview is showing.
   sort folders first, then names. Every existing Files behavior stays: the
   focused pane's folder, remote machine roots, the 500-entry-per-folder and
   5,000-entry-total limits, Git status marks (A, M, D, U), and error messages.
+- Focusing a mod pane (a pane without its own terminal or working directory,
+  such as a Markdown preview or another mod pane) keeps the current tab's or
+  space's terminal folder instead of jumping back to the space's initial
+  folder; switching spaces still follows the new space.
 - An open Markdown file or image reloads when that file (or the whole root)
   changes on this computer. A remote folder only refreshes its tree on the
   10-second timer; clicking the file again reloads it.
@@ -129,6 +133,16 @@ shipped folder. The implementation here is that clone plus the changes below.
   text, then the shipped `Editor` for other files, then *Loading file…*.
   Render 13 px Markdown in `px(14).py(10)`; render images in
   `p(10)` with centered content.
+- Mod-pane focus stability: replace the module-level `location()` / `key()`
+  helpers with `Files` methods backed by `lastPaneByTab`, `lastCwdByTab` and
+  `lastCwdBySpace` maps (initialized in `init()` before `refresh()`), and
+  store `space` on `this.context`. Whenever a terminal pane or layout
+  terminal block reports a live `cwd`, record it and use it. When a mod pane
+  (`pane && !pane.terminal`) has focus and no `cwd`, resolve in order: the
+  tab's last focused terminal pane (if still present with a `cwd`), another
+  terminal pane in the same tab, `lastCwdByTab`, the current `this.context`
+  if it belongs to the same space, `lastCwdBySpace`, a terminal pane in the
+  same space, and finally `space?.folder`.
 
 ### Programs it runs
 
@@ -205,3 +219,6 @@ already does), then delete the mod folder; no other file was changed.
   opens at the pointer.
 - Other file types still show the shipped read-only source preview, and the
   tree still lists a remote space and marks Git changes.
+- Focusing a mod pane beside a terminal keeps that terminal's folder in
+  Files instead of jumping to the space's initial folder, and switching to
+  another space updates to the new space's folder.
